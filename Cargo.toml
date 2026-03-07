@@ -10,7 +10,7 @@ homepage = "https://github.com/bartleboeuf/s3-pricing"
 repository = "https://github.com/bartleboeuf/s3-pricing"
 documentation = "https://docs.rs/s3-pricing/"
 rust-version = "1.93.0"
-categories = ["api-bindings", "aws"]
+categories = ["api-bindings"]
 keywords = ["s3", "aws", "pricing", "storage", "cloud"]
 
 [dependencies]
