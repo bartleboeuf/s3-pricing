@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "S3 pricing module"
 authors = ["Bart LEBOEUF"]
+license = "MIT"
 readme = "README.md"
 homepage = "https://github.com/bartleboeuf/s3-pricing"
 repository = "https://github.com/bartleboeuf/s3-pricing"
