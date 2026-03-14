@@ -7,6 +7,7 @@
 //! - **Storage pricing**: Fetch storage costs per GB/month for any S3 storage class
 //! - **Request pricing**: Get Class A (PUT, COPY, POST, LIST) and Class B (GET, etc.) request prices
 //! - **Data transfer**: Calculate data transfer costs (to internet or cross-region)
+//! - **China regions**: Support for AWS China regions (cn-north-1, cn-northwest-1) with CNY pricing
 //!
 //! ## Usage
 //!
@@ -15,15 +16,15 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> anyhow::Result<()> {
+//!     // For global AWS regions (USD pricing)
 //!     let client = S3PricingClient::new(None).await?;
-//!
-//!     // Get storage price
 //!     let storage_price = client.get_storage_price("us-east-1", "STANDARD").await?;
 //!     println!("Storage: ${} per GB-Mo", storage_price);
 //!
-//!     // Get request prices
-//!     let class_a = client.get_class_a_request_price("us-east-1", "STANDARD").await?;
-//!     let class_b = client.get_class_b_request_price("us-east-1", "STANDARD").await?;
+//!     // For AWS China regions (CNY pricing)
+//!     let china_client = S3PricingClient::new_china(None).await?;
+//!     let cn_storage = china_client.get_storage_price("cn-north-1", "STANDARD").await?;
+//!     println!("Storage: ¥{} per GB-Mo", cn_storage);
 //!
 //!     Ok(())
 //! }
@@ -41,9 +42,16 @@
 //! - `EXPRESS_ONEZONE` - S3 Express One Zone
 //! - `REDUCED_REDUNDANCY` - S3 Reduced Redundancy
 //!
+//! ## Supported Regions
+//!
+//! - **Global regions**: All standard AWS regions (us-east-1, eu-west-1, etc.) - pricing in USD
+//! - **China regions**: cn-north-1 (Beijing), cn-northwest-1 (Ningxia) - pricing in CNY
+//!
 //! ## Notes
 //!
-//! - The AWS Pricing API is only available in `us-east-1` and `ap-south-1` regions
+//! - The global Pricing API is available in `us-east-1` endpoint
+//! - The China Pricing API is available in `cn-northwest-1` endpoint (api.pricing.cn-northwest-1.amazonaws.com.cn)
 //! - Credentials are resolved from the environment, shared config, or SSO profile
+//! - Use `S3PricingClient::new()` for global regions, `S3PricingClient::new_china()` for China regions
 
 pub mod s3_pricing_client;
