@@ -11,7 +11,7 @@ A high-performance Rust library for fetching and caching AWS S3 pricing informat
 
 - **Real-time Pricing**: Fetch up-to-date S3 pricing directly from AWS Pricing API
 - **Intelligent Caching**: Automatic caching with negative result caching to minimize API calls
-- **Comprehensive Coverage**: Support for all S3 storage classes and AWS regions
+- **Comprehensive Coverage**: Support for all S3 storage classes and AWS regions (global and China)
 - **Multiple Price Types**:
   - Storage costs (per GB-month)
   - API request costs (Class A: PUT/COPY/POST/LIST, Class B: GET/SELECT)
@@ -19,6 +19,7 @@ A high-performance Rust library for fetching and caching AWS S3 pricing informat
 - **High Performance**: Optimized with static filter caching and early-return algorithms
 - **Error Handling**: Type-safe region validation and descriptive error messages
 - **Async/Await**: Built on tokio for non-blocking operations
+- **China Regions**: Full support for AWS China regions (cn-north-1, cn-northwest-1) with CNY pricing
 
 ## 📦 Installation
 
@@ -103,10 +104,12 @@ let client = S3PricingClient::new(Some("my-profile")).await?;
 ### Supported AWS Regions
 
 All AWS regions are supported, including:
-- US Regions (us-east-1, us-west-2, etc.)
-- European Regions (eu-west-1, eu-central-1, etc.)
-- Asia Pacific Regions (ap-northeast-1, ap-southeast-2, etc.)
-- Middle East, Africa, and South America regions
+- **Global Regions**: US, Europe, Asia Pacific, Middle East, Africa, South America, Canada
+  - Pricing in USD
+  - Endpoint: `api.pricing.us-east-1.amazonaws.com`
+- **China Regions**: cn-north-1 (Beijing), cn-northwest-1 (Ningxia)
+  - Pricing in CNY
+  - Endpoint: `api.pricing.cn-northwest-1.amazonaws.com.cn`
 
 ### Pricing Methods
 
@@ -147,6 +150,43 @@ client.display_pricing("us-east-1", "STANDARD", None).await?;
 let dest = "eu-west-1".to_string();
 client.display_pricing("us-east-1", "STANDARD", Some(&dest)).await?;
 ```
+
+### AWS China Regions
+
+AWS China regions require a separate client instance using `new_china()`:
+
+```rust
+use s3_pricing::S3PricingClient;
+
+// For global AWS regions (USD pricing)
+let client = S3PricingClient::new(None).await?;
+let price_usd = client.get_storage_price("us-east-1", "STANDARD").await?;
+println!("US East: ${:.4} per GB-month", price_usd);
+
+// For AWS China regions (CNY pricing)
+let china_client = S3PricingClient::new_china(None).await?;
+let price_cny = china_client.get_storage_price("cn-north-1", "STANDARD").await?;
+println!("China (Beijing): ¥{:.4} per GB-month", price_cny);
+
+// Display formatted pricing for China regions
+china_client.display_pricing("cn-north-1", "STANDARD", None).await?;
+```
+
+#### Check if a Region is a China Region
+
+```rust
+use s3_pricing::S3PricingClient;
+
+if S3PricingClient::is_china_region("cn-north-1") {
+    // Use new_china() for CNY pricing
+}
+
+if S3PricingClient::is_china_region("us-east-1") {
+    // false - use new() for USD pricing
+}
+```
+
+**Note**: AWS China regions require AWS credentials configured for the China partition. The pricing API endpoint is `api.pricing.cn-northwest-1.amazonaws.com.cn`.
 
 ## ⚙️ Configuration
 
@@ -248,10 +288,13 @@ cargo fmt
 
 ## ⚠️ Important Notes
 
-- **Pricing API Regions**: The AWS Pricing API is only available in `us-east-1` and `ap-south-1`. This library automatically uses `us-east-1` for all API calls regardless of the region being queried.
-- **Currency**: All prices are returned in USD.
+- **Pricing API Endpoints**:
+  - Global regions: `api.pricing.us-east-1.amazonaws.com`
+  - China regions: `api.pricing.cn-northwest-1.amazonaws.com.cn`
+- **Currency**: Prices are returned in USD for global regions, CNY for China regions.
 - **Pricing Tiers**: The library returns first-tier (base) pricing where available.
 - **Cache TTL**: Prices are cached for 1 hour. Restart the application to fetch fresh data.
+- **China Regions**: Requires AWS credentials configured for the China partition.
 
 ## 📄 License
 
@@ -290,4 +333,4 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ---
 
-*Last updated: March 7, 2026*
+*Last updated: March 14, 2026*

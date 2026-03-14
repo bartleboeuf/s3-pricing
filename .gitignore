@@ -3,3 +3,5 @@
 Cargo.lock
 rls.toml
 .vscode
+.claude
+CLAUDE.md

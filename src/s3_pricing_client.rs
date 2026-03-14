@@ -24,12 +24,17 @@ static TRANSFER_TYPE_INTERREGION: OnceLock<Filter> = OnceLock::new();
 ///
 /// # Notes
 ///
-/// - The Pricing API is only available in `us-east-1` and `ap-south-1` regions
+/// - The Pricing API is only available in `us-east-1` (global) or `cn-northwest-1` (China)
+/// - Global pricing endpoint: api.pricing.us-east-1.amazonaws.com
+/// - China pricing endpoint: api.pricing.cn-northwest-1.amazonaws.com.cn
+/// - For China regions (cn-north-1, cn-northwest-1), the pricing is in CNY
 /// - Credentials are resolved from the environment, shared config, or SSO profile
 /// - Results are cached to reduce API calls (uses fast in-memory caching)
 pub struct S3PricingClient {
     /// The AWS Pricing API client
     client: Client,
+    /// Whether this client is using China pricing endpoint (CNY currency)
+    is_china: bool,
     /// Cache for storing price results (1 hour TTL)
     cache: Cache<String, f64>,
     /// Cache for storing negative results (failed lookups) to prevent repeated API calls
@@ -37,7 +42,7 @@ pub struct S3PricingClient {
 }
 
 impl S3PricingClient {
-    /// Creates a new S3PricingClient.
+    /// Creates a new S3PricingClient for global AWS regions (USD pricing).
     ///
     /// # Arguments
     ///
@@ -50,14 +55,52 @@ impl S3PricingClient {
     ///
     /// # Note
     ///
-    /// The Pricing API is only available in `us-east-1` and `ap-south-1` endpoints.
-    /// The client automatically uses `us-east-1` for all API calls.
+    /// The Pricing API is only available in `us-east-1` endpoint for global regions.
+    /// Use `new_china()` for AWS China regions.
     pub async fn new(profile: Option<&str>) -> Result<Self> {
-        // Pricing API is only available in us-east-1 and ap-south-1 endpoints.
-        // We set the region directly on the SdkConfig loader so that all
-        // credential providers (including SSO) are correctly resolved.
+        Self::new_with_endpoint(profile, None).await
+    }
+
+    /// Creates a new S3PricingClient for AWS China regions (CNY pricing).
+    ///
+    /// # Arguments
+    ///
+    /// * `profile` - Optional AWS profile name for credential resolution. If `None`,
+    ///   uses default credentials from environment or IAM role.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if AWS configuration fails or credentials cannot be resolved.
+    ///
+    /// # Note
+    ///
+    /// The Pricing API for China is available in `cn-northwest-1` endpoint (api.pricing.cn-northwest-1.amazonaws.com.cn).
+    /// All prices returned are in CNY.
+    pub async fn new_china(profile: Option<&str>) -> Result<Self> {
+        Self::new_with_endpoint(profile, Some("cn-northwest-1")).await
+    }
+
+    /// Creates a new S3PricingClient with optional endpoint override.
+    ///
+    /// # Arguments
+    ///
+    /// * `profile` - Optional AWS profile name for credential resolution
+    /// * `endpoint_region` - Optional region for pricing endpoint. If `None`, uses global pricing (USD).
+    ///   Use "cn-northwest-1" for China pricing (CNY).
+    async fn new_with_endpoint(
+        profile: Option<&str>,
+        endpoint_region: Option<&str>,
+    ) -> Result<Self> {
+        let is_china = endpoint_region.is_some();
+
+        // Determine the pricing endpoint region (convert to owned string for lifetime safety)
+        let pricing_region = endpoint_region
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "us-east-1".to_string());
+
+        // Configure AWS SDK with the pricing endpoint region
         let mut loader = aws_config::defaults(aws_config::BehaviorVersion::latest())
-            .region(aws_config::Region::new("us-east-1"));
+            .region(aws_config::Region::new(pricing_region.clone()));
 
         if let Some(p) = profile {
             loader = loader.profile_name(p);
@@ -74,6 +117,7 @@ impl S3PricingClient {
 
         Ok(Self {
             client,
+            is_china,
             cache,
             negative_cache,
         })
@@ -129,13 +173,28 @@ impl S3PricingClient {
         })
     }
 
+    /// Checks if the given region is an AWS China region.
+    ///
+    /// AWS China regions require a different pricing API endpoint and use CNY currency.
+    ///
+    /// # Arguments
+    ///
+    /// * `region` - AWS region code (e.g., "cn-north-1", "cn-northwest-1")
+    ///
+    /// # Returns
+    ///
+    /// `true` if the region is a China region, `false` otherwise.
+    pub fn is_china_region(region: &str) -> bool {
+        region.starts_with("cn-")
+    }
+
     /// Maps an AWS region code to the corresponding Pricing API location name.
     ///
     /// These values must exactly match the location names returned by the AWS Pricing API.
     ///
     /// # Arguments
     ///
-    /// * `region` - AWS region code (e.g., "us-east-1", "eu-west-1")
+    /// * `region` - AWS region code (e.g., "us-east-1", "eu-west-1", "cn-north-1")
     ///
     /// # Returns
     ///
@@ -146,6 +205,7 @@ impl S3PricingClient {
     /// Returns an error if the region is not recognized.
     fn region_to_location(region: &str) -> Result<&'static str> {
         match region {
+            // Global regions
             "us-east-1" => Ok("US East (N. Virginia)"),
             "us-east-2" => Ok("US East (Ohio)"),
             "us-west-1" => Ok("US West (N. California)"),
@@ -180,6 +240,9 @@ impl S3PricingClient {
             "me-south-1" => Ok("Middle East (Bahrain)"),
             "mx-central-1" => Ok("Mexico (Central)"),
             "sa-east-1" => Ok("South America (Sao Paulo)"),
+            // China regions
+            "cn-north-1" => Ok("China (Beijing)"),
+            "cn-northwest-1" => Ok("China (Ningxia)"),
             _ => Err(anyhow!("Unknown AWS region: {}", region)),
         }
     }
@@ -664,6 +727,9 @@ impl S3PricingClient {
         storage_class: &str,
         dest_region_opt: Option<&String>,
     ) -> Result<()> {
+        // Determine currency symbol based on region type
+        let currency_symbol = if self.is_china { "¥" } else { "$" };
+
         // Fetch storage and request prices in parallel
         let (storage_cost, put_cost, get_cost) = tokio::join!(
             self.get_storage_price(region, storage_class),
@@ -675,23 +741,28 @@ impl S3PricingClient {
         let put_cost = put_cost?;
         let get_cost = get_cost?;
 
+        let region_type = if self.is_china { " (China)" } else { "" };
         println!(
-            "\n📦 S3 Regional Pricing for {} in {}",
-            storage_class, region
+            "\n📦 S3 Regional Pricing for {} in {}{}",
+            storage_class, region, region_type
         );
         println!("─────────────────────────────────────────");
         println!(
-            "  Storage:                    ${:.4} per GB-Mo",
-            storage_cost
+            "  Storage:                    {} {:.4} per GB-Mo",
+            currency_symbol, storage_cost
         );
         println!(
-            "  PUT/COPY/POST/LIST requests: ${:.10} per request (${:.4} per 1,000)",
+            "  PUT/COPY/POST/LIST requests: {} {:.10} per request ({} {:.4} per 1,000)",
+            currency_symbol,
             put_cost,
+            currency_symbol,
             put_cost * 1000.0
         );
         println!(
-            "  GET and all other requests:  ${:.10} per request (${:.4} per 10,000)",
+            "  GET and all other requests:  {} {:.10} per request ({} {:.4} per 10,000)",
+            currency_symbol,
             get_cost,
+            currency_symbol,
             get_cost * 10000.0
         );
 
@@ -705,20 +776,26 @@ impl S3PricingClient {
                 {
                     Ok(transfer_cost) => {
                         println!(
-                            "  Data Transfer to {}:    ${:.4} per GB",
-                            dest_region, transfer_cost
+                            "  Data Transfer to {}:    {} {:.4} per GB",
+                            dest_region, currency_symbol, transfer_cost
                         );
                     }
                     Err(_) => {
                         if let Ok(transfer_cost) = self.get_data_transfer_price(region).await {
-                            println!("  Data Transfer (Standard):   ${:.4} per GB", transfer_cost);
+                            println!(
+                                "  Data Transfer (Standard):   {} {:.4} per GB",
+                                currency_symbol, transfer_cost
+                            );
                         }
                     }
                 }
             }
         } else {
             if let Ok(transfer_cost) = self.get_data_transfer_price(region).await {
-                println!("  Data Transfer to Internet:  ${:.4} per GB", transfer_cost);
+                println!(
+                    "  Data Transfer to Internet:  {} {:.4} per GB",
+                    currency_symbol, transfer_cost
+                );
             }
         }
         println!();
@@ -739,14 +816,17 @@ impl S3PricingClient {
     ///
     /// # Returns
     ///
-    /// The price in USD for the matching unit. Prefers the first-tier price (cheapest),
-    /// falls back to any matching tier if first tier is not available.
+    /// The price in USD (or CNY for China regions) for the matching unit.
+    /// Prefers the first-tier price (cheapest), falls back to any matching tier if first tier is not available.
     ///
     /// # Errors
     ///
     /// Returns an error if parsing fails or no matching price is found.
     fn extract_first_tier_price(&self, price_list: &[String], unit_contains: &str) -> Result<f64> {
         let unit_lower = unit_contains.to_lowercase();
+
+        // Determine which currency field to look for based on region
+        let currency = if self.is_china { "CNY" } else { "USD" };
 
         for product_json in price_list {
             let v: serde_json::Value = serde_json::from_str(product_json)?;
@@ -768,7 +848,7 @@ impl S3PricingClient {
                             }
 
                             if let Some(price_per_unit) =
-                                dim_val.get("pricePerUnit").and_then(|p| p.get("USD"))
+                                dim_val.get("pricePerUnit").and_then(|p| p.get(currency))
                                 && let Some(price_str) = price_per_unit.as_str()
                             {
                                 let price = price_str.parse::<f64>()?;
@@ -796,7 +876,7 @@ impl S3PricingClient {
                             }
 
                             if let Some(price_per_unit) =
-                                dim_val.get("pricePerUnit").and_then(|p| p.get("USD"))
+                                dim_val.get("pricePerUnit").and_then(|p| p.get(currency))
                                 && let Some(price_str) = price_per_unit.as_str()
                             {
                                 let price = price_str.parse::<f64>()?;
@@ -860,6 +940,43 @@ mod tests {
             S3PricingClient::region_to_location("unknown-region").is_err(),
             "Unknown region should return an error"
         );
+    }
+
+    // =====================================================================
+    // China region tests
+    // =====================================================================
+
+    #[test]
+    fn test_region_to_location_cn_north_1() {
+        assert_eq!(
+            S3PricingClient::region_to_location("cn-north-1").unwrap(),
+            "China (Beijing)"
+        );
+    }
+
+    #[test]
+    fn test_region_to_location_cn_northwest_1() {
+        assert_eq!(
+            S3PricingClient::region_to_location("cn-northwest-1").unwrap(),
+            "China (Ningxia)"
+        );
+    }
+
+    #[test]
+    fn test_is_china_region_cn_north_1() {
+        assert!(S3PricingClient::is_china_region("cn-north-1"));
+    }
+
+    #[test]
+    fn test_is_china_region_cn_northwest_1() {
+        assert!(S3PricingClient::is_china_region("cn-northwest-1"));
+    }
+
+    #[test]
+    fn test_is_china_region_global_region() {
+        assert!(!S3PricingClient::is_china_region("us-east-1"));
+        assert!(!S3PricingClient::is_china_region("eu-west-1"));
+        assert!(!S3PricingClient::is_china_region("ap-southeast-1"));
     }
 
     // =====================================================================
